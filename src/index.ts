@@ -1,213 +1,181 @@
-import dotenv from 'dotenv';
+import crypto from "crypto";
 
-dotenv.config();
+type ExpiresIn = number | string;
 
-interface LogData {
-  method: string;
-  path: string;
-  status: number;
-  duration_ms: string;
-  timestamp: string;
-  client_ip?: string;
-  user_agent?: string;
-  origin?: string;
-  referer?: string;
-  host?: string;
-  content_type?: string;
-  errorMessage?: string;
+interface TokenPayload {
+  data: unknown;
+  iat: number;
+  exp: number;
 }
 
-class LogBuilder {
-  private startTime: bigint;
-  private responseBody: any = null;
-
-  constructor() {
-    this.startTime = process.hrtime.bigint();
-  }
-
-  setResponseBody(body: any) {
-    this.responseBody = body;
-  }
-
-  build(request: any, reply: any): LogData {
-    const end = process.hrtime.bigint();
-    const durationMs = Number(end - this.startTime) / 1_000_000;
-    const status = reply.statusCode;
-
-    return {
-      method: request.method || "UNKNOWN",
-      path: request.routerPath || request.url || "/",
-      status: status,
-      duration_ms: durationMs.toFixed(2),
-      timestamp: new Date().toISOString(),
-      client_ip: this.extractClientIp(request),
-      user_agent: this.extractHeader(request, "user-agent"),
-      origin: this.extractHeader(request, "origin"),
-      referer: this.extractHeader(request, "referer"),
-      host: this.extractHeader(request, "host"),
-      content_type: this.extractHeader(request, "content-type"),
-      errorMessage: this.extractErrorMessage(request, reply, status),
-    };
-  }
-
-  private extractErrorMessage(request: any, reply: any, status: number): string | undefined {
-    // Só extrai mensagem de erro se o status estiver entre 400 e 599
-    if (status < 400 || status >= 600) {
-      return undefined;
-    }
-
-    // Tenta extrair do body da resposta primeiro
-    if (this.responseBody) {
-      if (typeof this.responseBody === 'string') {
-        try {
-          const parsed = JSON.parse(this.responseBody);
-          return parsed.message || parsed.error || parsed.errorMessage || this.responseBody;
-        } catch {
-          return this.responseBody;
-        }
-      }
-      if (typeof this.responseBody === 'object') {
-        return this.responseBody.message || 
-               this.responseBody.error || 
-               this.responseBody.errorMessage ||
-               JSON.stringify(this.responseBody);
-      }
-    }
-
-    // Tenta extrair de request.error se existir (comum em Fastify)
-    if (request.error) {
-      if (typeof request.error === 'string') return request.error;
-      if (request.error?.message) return request.error.message;
-      if (request.error?.error) return request.error.error;
-    }
-
-    // Tenta extrair de reply.error se existir
-    if (reply.error) {
-      if (typeof reply.error === 'string') return reply.error;
-      if (reply.error?.message) return reply.error.message;
-      if (reply.error?.error) return reply.error.error;
-    }
-
-    // Tenta extrair de reply.context se existir (alguns plugins do Fastify usam isso)
-    if (reply.context?.error) {
-      if (typeof reply.context.error === 'string') return reply.context.error;
-      if (reply.context.error?.message) return reply.context.error.message;
-    }
-
-    return undefined;
-  }
-
-  private extractClientIp(request: any): string | undefined {
-    const forwardedFor = this.extractHeader(request, "x-forwarded-for");
-    if (forwardedFor) {
-      return forwardedFor.split(",")[0].trim();
-    }
-
-    const realIp = this.extractHeader(request, "x-real-ip");
-    if (realIp) {
-      return realIp;
-    }
-
-    if (request.ip) {
-      return request.ip;
-    }
-
-    if (request.socket?.remoteAddress) {
-      return request.socket.remoteAddress;
-    }
-
-    if (request.connection?.remoteAddress) {
-      return request.connection.remoteAddress;
-    }
-
-    return undefined;
-  }
-
-  private extractHeader(
-    request: any,
-    headerName: string
-  ): string | undefined {
-    const headers = request.headers || {};
-    const headerValue = headers[headerName] || headers[headerName.toLowerCase()];
-    if (!headerValue) return undefined;
-    return Array.isArray(headerValue) ? headerValue[0] : headerValue;
-  }
+interface AuthOptions {
+  secret: string;
+  expiresIn?: ExpiresIn;
 }
 
-function saveLog(logData: LogData) {
-  const SERVER_KEY = process.env.SERVER_KEY || '';
-  const url = `https://api.noodown.com/v1/logs/${SERVER_KEY}`;
-  
-  fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
+interface AuthRequest {
+  headers: {
+    authorization?: string;
+  };
+  auth?: unknown;
+}
+
+interface AuthResponse {
+  status: (code: number) => AuthResponse;
+  json: (data: { error: string }) => void;
+}
+
+type NextFunction = () => void;
+
+type AuthMiddleware = (req: AuthRequest, res: AuthResponse, next: NextFunction) => void;
+
+type VerifyFunction = (token: string) => unknown;
+
+function parseExpires(value: ExpiresIn): number {
+  if (typeof value === "number") {
+    return value * 1000;
+  }
+
+  const match = /^(\d+)(s|m|h|d)$/.exec(value);
+  if (!match) throw new Error("expiresIn inválido");
+
+  const num = Number(match[1]);
+  const unit = match[2];
+
+  const map: Record<string, number> = {
+    s: 1000,
+    m: 60000,
+    h: 3600000,
+    d: 86400000
+  };
+
+  return num * map[unit];
+}
+
+function createMiddleware(verify: VerifyFunction): AuthMiddleware {
+  return function authMiddleware(req: AuthRequest, res: AuthResponse, next: NextFunction): void {
+    const header = req.headers.authorization;
+
+    if (!header) {
+      res.status(401).json({ error: "Token não informado" });
+      return;
+    }
+
+    const [, token] = header.split(" ");
+
+    try {
+      const payload = verify(token);
+      req.auth = payload;
+      next();
+    } catch (err) {
+      const error = err as Error;
+      res.status(401).json({ error: error.message });
+    }
+  };
+}
+
+function getKey(secret: string): Buffer {
+  return crypto.createHash("sha256").update(secret).digest();
+}
+
+export function generateToken(payload: unknown, secret: string, expiresIn: number): string {
+  const key = getKey(secret);
+  const iv = crypto.randomBytes(12);
+
+  const body: TokenPayload = {
+    data: payload,
+    iat: Date.now(),
+    exp: Date.now() + expiresIn
+  };
+
+  const bodyString = JSON.stringify(body);
+
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const encrypted = Buffer.concat([
+    cipher.update(bodyString, "utf8"),
+    cipher.final()
+  ]);
+
+  const tag = cipher.getAuthTag();
+  const content = Buffer.concat([iv, encrypted, tag]);
+
+  const signature = crypto
+    .createHmac("sha256", key)
+    .update(content)
+    .digest();
+
+  return [
+    iv.toString("base64"),
+    encrypted.toString("base64"),
+    tag.toString("base64"),
+    signature.toString("base64")
+  ].join(".");
+}
+
+export function verifyToken(token: string, secret: string): unknown {
+  const parts = token.split(".");
+  if (parts.length !== 4) throw new Error("Token inválido");
+
+  const [ivB64, encB64, tagB64, sigB64] = parts;
+
+  const key = getKey(secret);
+  const iv = Buffer.from(ivB64, "base64");
+  const encrypted = Buffer.from(encB64, "base64");
+  const tag = Buffer.from(tagB64, "base64");
+  const signature = Buffer.from(sigB64, "base64");
+
+  const content = Buffer.concat([iv, encrypted, tag]);
+
+  const expected = crypto
+    .createHmac("sha256", key)
+    .update(content)
+    .digest();
+
+  if (!crypto.timingSafeEqual(signature, expected)) {
+    throw new Error("Assinatura inválida");
+  }
+
+  const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+  decipher.setAuthTag(tag);
+
+  const decrypted = Buffer.concat([
+    decipher.update(encrypted),
+    decipher.final()
+  ]);
+
+  const payload: TokenPayload = JSON.parse(decrypted.toString("utf8"));
+
+  if (Date.now() > payload.exp) {
+    throw new Error("Token expirado");
+  }
+
+  return payload.data;
+}
+
+interface AuthInstance {
+  generate: (payload: unknown) => string;
+  verify: (token: string) => unknown;
+  middleware: () => AuthMiddleware;
+}
+
+export function createAuth(options: AuthOptions): AuthInstance {
+  if (!options?.secret) {
+    throw new Error("secret é obrigatório");
+  }
+
+  const expiresIn = parseExpires(options.expiresIn ?? "1h");
+
+  return {
+    generate(payload: unknown): string {
+      return generateToken(payload, options.secret, expiresIn);
     },
-    body: JSON.stringify(logData),
-    keepalive: true,
-  }).catch(() => {});
-}
 
-// Hook para logging de requisições HTTP no Fastify
-export async function observabilityRoutes(
-  request: any,
-  reply: any
-) {
-  const logBuilder = new LogBuilder();
+    verify(token: string): unknown {
+      return verifyToken(token, options.secret);
+    },
 
-  // Armazena o logBuilder no request para acesso posterior
-  (request as any).__logBuilder = logBuilder;
-
-  // Intercepta reply.send() para capturar o body da resposta
-  const originalSend = reply.send.bind(reply);
-  reply.send = function(payload: any) {
-    logBuilder.setResponseBody(payload);
-    return originalSend(payload);
+    middleware(): AuthMiddleware {
+      return createMiddleware(this.verify.bind(this));
+    }
   };
-
-  // Intercepta reply.code() para manter a cadeia de métodos
-  const originalCode = reply.code.bind(reply);
-  reply.code = function(statusCode: number) {
-    const result = originalCode(statusCode);
-    // Intercepta o send do objeto retornado por code()
-    const originalSendInChain = result.send.bind(result);
-    result.send = function(payload: any) {
-      logBuilder.setResponseBody(payload);
-      return originalSendInChain(payload);
-    };
-    return result;
-  };
-
-  // Intercepta reply.status() também (alguns usam status ao invés de code)
-  if (reply.status) {
-    const originalStatus = reply.status.bind(reply);
-    reply.status = function(statusCode: number) {
-      const result = originalStatus(statusCode);
-      const originalSendInChain = result.send.bind(result);
-      result.send = function(payload: any) {
-        logBuilder.setResponseBody(payload);
-        return originalSendInChain(payload);
-      };
-      return result;
-    };
-  }
-
-  // Captura erros que podem ocorrer durante o processamento
-  if (reply.raw?.on) {
-    reply.raw.on('error', (error: any) => {
-      (request as any).__error = error;
-    });
-  }
-
-  // Salva o log quando a resposta é finalizada
-  if (reply.raw?.on) {
-    reply.raw.on('close', () => {
-      // Tenta capturar o erro do request se existir
-      if ((request as any).__error) {
-        (request as any).error = (request as any).__error;
-      }
-      const log = logBuilder.build(request, reply);
-      saveLog(log);
-    });
-  }
 }

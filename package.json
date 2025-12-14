@@ -1,7 +1,7 @@
 {
-  "name": "noodown-fastify",
-  "version": "1.0.3",
-  "description": "Observability middleware for fastify that sends HTTP request logs to the noodown.com service.",
+  "name": "secure-token-auth",
+  "version": "1.0.0",
+  "description": "An authentication library for Node.js + Express that allows you to generate and validate encrypted and signed tokens, with support for configurable expiration",
   "main": "./dist/cjs/index.js",
   "module": "./dist/esm/index.js",
   "types": "./dist/cjs/index.d.ts",
@@ -20,44 +20,34 @@
   },
   "files": [
     "dist",
-    "README.md",
-    "LICENSE"
+    "README.md"
   ],
   "scripts": {
     "build": "npm run build:cjs && npm run build:esm",
     "build:cjs": "tsc -p tsconfig.cjs.json",
     "build:esm": "tsc -p tsconfig.esm.json",
+    "test": "vitest",
+    "test:run": "vitest run",
+    "test:coverage": "vitest run --coverage",
     "prepublishOnly": "npm run build"
   },
   "keywords": [
-    "fastify",
+    "authentication",
+    "token",
+    "encryption",
+    "signing",
     "middleware",
-    "observability",
-    "logging",
-    "monitoring",
-    "noodown",
-    "http",
-    "request-logging"
+    "express jwt",
+    "fastify jwt"
   ],
-  "author": "",
+  "author": "Dhmeson",
   "license": "MIT",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/Dhmeson/noodown-fastify"
-  },
-  "bugs": {
-    "url": "https://github.com/Dhmeson/noodown-fastify/issues"
-  },
-  "homepage": "https://noodown.com",
   "engines": {
     "node": ">=18.0.0"
   },
-  "dependencies": {
-    "dotenv": "^16.4.5"
-  },
- 
   "devDependencies": {
     "@types/node": "^20.11.0",
-    "typescript": "^5.3.3"
+    "typescript": "^5.3.3",
+    "vitest": "^4.0.15"
   }
 }

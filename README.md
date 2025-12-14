@@ -1,89 +1,170 @@
-# noodown-fastify
+# secure-token-auth
 
-Observability plugin for Fastify that sends HTTP request logs to the Noodown service.
+An authentication library for **Node.js + Express** that allows you to generate and validate **encrypted and signed tokens**, with support for **configurable expiration**.
 
-## Installation
+---
+
+## ✨ Key Features
+
+* 🔐 **Encrypted token (AES-256-GCM)**
+* ✍️ **Signed token (HMAC-SHA256)**
+* ⏱ Configurable expiration (`1h`, `30m`, `3600`)
+* 🧩 Ready-to-use middleware for **Express**
+* 🚫 No external dependencies (uses only Node's `crypto`)
+* 📦 Simple and extensible API
+
+---
+
+## 📦 Installation
 
 ```bash
-npm install noodown-fastify
+npm install secure-token-auth
 ```
 
-## Requirements
+or
 
-- Node.js >= 18.0.0
-- Fastify >= 5.6.2
-
-## Configuration
-
-Before using the plugin, you need to configure the `SERVER_KEY` environment variable with your Noodown server key.
-
-### Using dotenv
-
-Create a `.env` file in your project root:
-
-```env
-SERVER_KEY=your_key_here
+```bash
+yarn add secure-token-auth
 ```
 
-The plugin automatically loads environment variables using `dotenv`.
+---
 
+## 🚀 Basic Usage
 
-## Usage
+### 1️⃣ Creating the authentication instance
 
-```javascript
-import Fastify from 'fastify';
-import observabilityRoutes from 'noodown-fastify';
+```js
+import { createAuth } from "secure-token-auth";
 
-const app = Fastify();
+const auth = createAuth({
+  secret: "my-super-secret-key",
+  expiresIn: "1h" // also accepts seconds: 3600
+});
+```
 
-// Register the observability plugin
-app.addHook('onRequest', observabilityRoutes);
+---
 
-// Your routes here
-app.get('/', async (request, reply) => {
-  return { hello: 'world' };
+### 2️⃣ Generating a token
+
+```js
+const token = auth.generate({
+  userId: 123,
+  role: "admin"
 });
 
-app.listen({ port: 3000 }, (err, address) => {
-  if (err) {
-    console.error(err);
-    process.exit(1);
+console.log(token);
+```
+
+The generated token:
+
+* Has creation date (`iat`)
+* Has expiration date (`exp`)
+* Has **encrypted** content
+* Is **immutable** (signature)
+
+---
+
+### 3️⃣ Validating a token
+
+```js
+try {
+  const payload = auth.verify(token);
+  console.log(payload);
+} catch (err) {
+  console.error(err.message);
+}
+```
+
+If the token is valid, it returns only the **original data** (`payload`).
+
+Possible errors:
+
+* `Token inválido` (Invalid token)
+* `Assinatura inválida` (Invalid signature)
+* `Token expirado` (Token expired)
+
+---
+
+### Express Example
+
+```js
+import express from "express";
+import { createAuth } from "secure-token-auth";
+
+const app = express();
+
+const auth = createAuth({
+  secret: process.env.AUTH_SECRET,
+  expiresIn: "2h"
+});
+
+app.get("/private", auth.middleware(), (req, res) => {
+  res.json({
+    message: "Access authorized",
+    user: req.auth
+  });
+});
+```
+
+### Fastify Example
+```js
+import fastify from "fastify";
+import { createAuth } from "secure-token-auth";
+
+const app = fastify();
+
+const auth = createAuth({
+  secret: process.env.AUTH_SECRET,
+  expiresIn: "2h"
+});
+
+const authHook = async (request, reply) => {
+  const header = request.headers.authorization;
+  if (!header) {
+    reply.code(401);
+    throw new Error("Token not provided");
   }
-  console.log(`Server running at ${address}`);
-});
+
+  const [, token] = header.split(" ");
+  request.auth = auth.verify(token);
+};
+
+app.get(
+  "/private",
+  { preHandler: authHook },
+  async (req) => {
+    return { user: req.auth };
+  }
+);
+
 ```
 
-## Collected Data
+📌 The middleware:
 
-The plugin automatically collects the following data from each request:
+* Reads the `Authorization: Bearer <token>` header
+* Validates and decrypts the token
+* Injects data into `req.auth`
+* Automatically returns `401` on error
 
-- **method**: HTTP method (GET, POST, etc.)
-- **path**: Request path
-- **status**: HTTP response status code
-- **duration_ms**: Request duration in milliseconds
-- **timestamp**: Request date and time (ISO 8601)
-- **client_ip**: Client IP (extracted from headers like `x-forwarded-for`, `x-real-ip`, etc.)
-- **user_agent**: Client user agent
-- **origin**: Origin header
-- **referer**: Referer header
-- **host**: Host header
-- **content_type**: Request Content-Type
+---
 
-## How It Works
+## ⚙️ Available Configuration
 
-1. The `onRequest` hook is executed before each request
-2. Records the start time using `process.hrtime.bigint()`
-3. When the response is finalized (`close` event), builds the log with all data
-4. Sends the log asynchronously to the Noodown API using `fetch` with `keepalive: true`
-5. Does not block the request response (errors are silently ignored)
+### `createAuth(options)`
 
-### Viewing and Analyzing Data
+| Option     | Type               | Required | Description                                    |
+| ---------- | ------------------ | -------- | ---------------------------------------------- |
+| `secret`   | `string`           | ✅       | Key used for encryption and signing           |
+| `expiresIn` | `string \| number` | ❌       | Expiration time (`1h`, `30m`, `3600`)          |
 
-To view and analyze the collected data, you need to:
-1. Register an account at [noodown.com](https://noodown.com)
-2. Log in to the dashboard
-3. Access your logs and analytics in the dashboard
+### Accepted formats for `expiresIn`
 
-## License
+* `"30s"` → 30 seconds
+* `"15m"` → 15 minutes
+* `"1h"` → 1 hour
+* `"7d"` → 7 days
+* `3600` → seconds
 
-MIT
+Default: `1h`
+
+---
